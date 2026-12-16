@@ -5395,7 +5395,8 @@ def sync_token_to_repos(token: str) -> None:
             return
         repos = [r.strip() for r in os.environ.get(
             "UPSTOX_TOKEN_SYNC_REPOS",
-            "frzkhn155-ai/Final,frzkhn155-ai/Final-ORB-Only,frzkhn155-ai/luxalgo-upstox-multi-tf",
+            "frzkhn155-ai/Final,frzkhn155-ai/luxalgo-upstox-multi-tf,"
+            "frzkhn155-ai/luxalgo-upstox-nifty-bot,frzkhn155-ai/luxalgo-multi",
         ).split(",") if r.strip()]
         for repo in repos:
             try:
