@@ -223,7 +223,7 @@ jobs:
           echo "🔄 Syncing UPSTOX_TOKEN to sibling repos..."
           # Per-repo: one failure must not block the others.
           # Dropped Final-ORB-Only (repo 404). Added both LuxAlgo bots.
-          for REPO in Final luxalgo-upstox-multi-tf luxalgo-upstox-nifty-bot; do
+          for REPO in Final luxalgo-upstox-multi-tf luxalgo-upstox-nifty-bot luxalgo-multi; do
             if gh secret set UPSTOX_TOKEN --body "$TOKEN_VALUE" --repo "frzkhn155-ai/$REPO"; then
               echo "✅ Token synced to frzkhn155-ai/$REPO"
             else
