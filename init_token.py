@@ -19,7 +19,8 @@ def main():
         # Step 1: Get/generate token
         print("[1/2] Retrieving token...")
         token = get_token()
-        print(f"✓ Token ready: {token[:50]}...\n")
+        # SECURITY: never print any part of the access token.
+        print("✓ Token ready (value hidden)\n")
         
         # Step 2: Show status
         print("[2/2] Token status:")
