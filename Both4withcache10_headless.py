@@ -64,9 +64,9 @@ from bs4 import BeautifulSoup
 sys.stdout = os.fdopen(sys.stdout.fileno(), 'w', buffering=1)  # Line-buffered
 sys.stderr = os.fdopen(sys.stderr.fileno(), 'w', buffering=1)
 
-# ============ CREDENTIALS - ENV VARS (with hardcoded fallbacks) ============
-EMAIL          = os.environ.get("UPSTOX_EMAIL",    "frzkhn155@gmail.com")
-EMAIL_PASSWORD = os.environ.get("UPSTOX_PASSWORD", "vdeahogzvpsmfirv")
+# ============ CREDENTIALS - ENV VARS ONLY (no embedded credentials) ============
+EMAIL          = os.environ.get("UPSTOX_EMAIL", "").strip()
+EMAIL_PASSWORD = os.environ.get("UPSTOX_PASSWORD", "")
 MOBILE_NUMBER  = os.environ.get("UPSTOX_MOBILE",   "")
 PASSCODE       = os.environ.get("UPSTOX_PASSCODE", "")
 
@@ -5265,15 +5265,14 @@ def get_upstox_token():
     print("=" * 60)
     print("UPSTOX TOKEN MANAGEMENT")
     print("=" * 60)
-    print(f"Mobile: {MOBILE_NUMBER}")
-    print(f"Email: {EMAIL}")
+    print("Login contact details loaded from environment variables.")
     print("=" * 60)
     print()
 
     # STEP 1: Try hardcoded token first if enabled
     if USE_HARDCODED_TOKEN and HARDCODED_TOKEN:
         print("🔑 Step 1: Checking HARDCODED token...")
-        print(f"Token preview: {HARDCODED_TOKEN[:30]}...{HARDCODED_TOKEN[-20:]}")
+        print("Checking configured access token (value hidden).")
 
         validation = verify_token(HARDCODED_TOKEN, verbose=True)
 
@@ -5299,7 +5298,7 @@ def get_upstox_token():
             with open(UPSTOX_TOKEN_FILE, 'r') as f:
                 saved_token = f.read().strip()
             if saved_token:
-                print(f"Token preview: {saved_token[:30]}...{saved_token[-20:]}")
+                print("Checking saved access token (value hidden).")
                 validation = verify_token(saved_token, verbose=True)
                 if validation['valid']:
                     print("✅ SAVED token is VALID - using it!")
@@ -5373,7 +5372,7 @@ def get_upstox_token():
     print("     (get them at https://account.upstox.com/developer/apps)")
     print("  2. Ensure Chrome/ChromeDriver is installed (pip install webdriver-manager)")
     print("  3. Run the bot — it will log in headlessly and save the token automatically")
-    print("  4. Copy the new token into HARDCODED_TOKEN to skip all steps next time")
+    print("  4. Store any approved access token only in the GitHub Actions secret UPSTOX_TOKEN")
     return None
 
 
@@ -13999,7 +13998,7 @@ def main():
         print("❌ CRITICAL ERROR: Failed to get valid Upstox token")
         print("="*60)
         print("\nPlease check:")
-        print("1. Your hardcoded token is correct and not expired")
+        print("1. The UPSTOX_TOKEN secret or automated login credentials are valid")
         print("2. Your login credentials are correct")
         print("3. Your internet connection is stable")
         print("4. Upstox services are available")
@@ -14009,7 +14008,7 @@ def main():
     print("\n" + "="*60)
     print("✅ TOKEN ACQUIRED SUCCESSFULLY")
     print("="*60)
-    print(f"Token: {token[:30]}...{token[-20:]}")
+    print("Token value hidden.")
     print()
     
     # Step 2: Run trading bot with the token
