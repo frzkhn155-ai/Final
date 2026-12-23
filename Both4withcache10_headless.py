@@ -1569,7 +1569,7 @@ class UpstoxLogin:
         try:
             data = {
                 'timestamp': now_ist().isoformat(),
-                'token': token,
+                # SECURITY: never persist the raw token in this metadata file.
                 'date': now_ist().strftime('%Y-%m-%d'),
                 'time': now_ist().strftime('%H:%M:%S')
             }
@@ -3069,12 +3069,15 @@ def verify_token(token, verbose=True):
     """Verify API token and return validation status.
 
     HTTP response codes from /v2/user/profile:
-      200 -> token valid
-      401 -> token expired / invalid  (only case that means bad token)
-      403 -> Upstox IP restriction (UDAPI1154) — the TOKEN IS VALID, but the
-             app has static-IP whitelisting enabled. Do NOT reject the token;
-             proceed and let order calls fail with their own 403 if needed.
-      other -> unexpected; warn but still proceed so OAuth token is not wasted.
+      200 -> token valid                         (state="valid")
+      401 -> token expired / invalid             (state="invalid")
+      403 -> Upstox IP restriction (UDAPI1154)   (state="ip_restricted")
+             Token validity is NOT confirmed by a 403; it is reported as a
+             separate diagnostic and callers must fail safe (do not generate
+             a new token — that cannot fix an IP-whitelist problem).
+      other / network error / timeout
+             -> inconclusive                     (state="inconclusive")
+             Validity is NEVER assumed from an inconclusive response.
 
     JWT exp field (22:00 IST) is informational only — Upstox servers honour
     tokens until ~03:30 IST next day. Never block on it.
@@ -3115,46 +3118,49 @@ def verify_token(token, verbose=True):
                     uname = data["data"].get("user_name", "N/A")
                     uid   = data["data"].get("user_id", "N/A")
                     print(f" User: {uname} (ID: {uid})\n")
-            return {"valid": True, "data": data.get("data", {}),
+            return {"valid": True, "state": "valid", "data": data.get("data", {}),
                     "message": "Token is valid"}
 
         elif response.status_code == 401:
             if verbose:
                 print("\u274c Token REJECTED by Upstox API (401) \u2014 needs fresh login")
                 print("   \u27a1 Update UPSTOX_TOKEN secret or re-run OAuth")
-            return {"valid": False, "message": "Token is invalid or expired",
+            return {"valid": False, "state": "invalid", "message": "Token is invalid or expired",
                     "status_code": 401}
 
         elif response.status_code == 403:
-            # IP restriction (UDAPI1154): token is fine, IP is blocked.
-            # Bot proceeds normally; order calls will also get 403 until
-            # IP whitelisting is disabled in the Upstox developer portal.
+            # IP restriction (UDAPI1154): profile data is blocked by static-IP
+            # whitelisting. A 403 does NOT confirm token validity, so fail
+            # safe: report separately (state="ip_restricted") and let the
+            # caller abort with this diagnostic instead of generating a
+            # replacement token (which cannot fix the IP issue).
             if verbose:
-                print("\u2705 Token is VALID (profile blocked by Upstox IP restriction UDAPI1154)")
-                print("   \u26a0\ufe0f  To fix: disable static-IP whitelist at "
-                      "account.upstox.com/developer/apps")
-            return {"valid": True, "data": {},
-                    "message": "Token valid; IP restriction active (UDAPI1154)"}
+                print("\u26a0\ufe0f  Token validity NOT confirmed: Upstox IP restriction "
+                      "(HTTP 403 / UDAPI1154) blocked the profile check")
+                print("   \u27a1 Fix: disable static-IP whitelist or route via the "
+                      "whitelisted proxy at account.upstox.com/developer/apps")
+            return {"valid": False, "state": "ip_restricted", "data": {},
+                    "message": "IP restriction (UDAPI1154); token validity not confirmed"}
 
         else:
             if verbose:
                 print(f"\u26a0\ufe0f  Unexpected response {response.status_code} from profile "
-                      f"API \u2014 proceeding with token anyway")
-            return {"valid": True, "data": {},
-                    "message": f"Unexpected status {response.status_code}; token assumed valid"}
+                      f"API \u2014 token validity is INCONCLUSIVE (not assumed valid)")
+            return {"valid": False, "state": "inconclusive", "data": {},
+                    "message": f"Unexpected status {response.status_code}; validity inconclusive"}
 
     except requests.exceptions.Timeout:
         if verbose:
-            print("\u26a0\ufe0f  Token verification timed out \u2014 proceeding with token")
-        return {"valid": True, "data": {}, "message": "Verification timeout; token assumed valid"}
+            print("\u26a0\ufe0f  Token verification timed out \u2014 validity INCONCLUSIVE (not assumed valid)")
+        return {"valid": False, "state": "inconclusive", "data": {}, "message": "Verification timeout; validity inconclusive"}
     except requests.exceptions.RequestException as e:
         if verbose:
-            print(f"\u26a0\ufe0f  Token verification network error: {e} \u2014 proceeding")
-        return {"valid": True, "data": {}, "message": f"Network error: {e}; token assumed valid"}
+            print(f"\u26a0\ufe0f  Token verification network error: {e} \u2014 validity INCONCLUSIVE (not assumed valid)")
+        return {"valid": False, "state": "inconclusive", "data": {}, "message": f"Network error: {e}; validity inconclusive"}
     except Exception as e:
         if verbose:
-            print(f"\u26a0\ufe0f  Token verification unexpected error: {e} \u2014 proceeding")
-        return {"valid": True, "data": {}, "message": f"Error: {e}; token assumed valid"}
+            print(f"\u26a0\ufe0f  Token verification unexpected error: {e} \u2014 validity INCONCLUSIVE (not assumed valid)")
+        return {"valid": False, "state": "inconclusive", "data": {}, "message": f"Error: {e}; validity inconclusive"}
 
 
 def extract_fii_dii_data():
@@ -5214,14 +5220,27 @@ def _refresh_upstox_token() -> str:
     """
     Try to refresh the Upstox access token using a saved refresh token.
     Returns new access_token string, or None if refresh fails / no token saved.
+
+    NOTE: Upstox's documented token flow is the OAuth authorization-code
+    grant (plus the semi-automated Access Token Request API). The
+    refresh_token grant below is therefore treated as OPPORTUNISTIC ONLY:
+    it is used solely if Upstox accepts it AND the resulting access token
+    passes verify_token() as state="valid". It is never assumed to work.
     """
-    if not os.path.exists(UPSTOX_REFRESH_TOKEN_FILE):
+    refresh_token = ""
+    if os.path.exists(UPSTOX_REFRESH_TOKEN_FILE):
+        try:
+            with open(UPSTOX_REFRESH_TOKEN_FILE, "r") as f:
+                refresh_token = f.read().strip()
+        except Exception:
+            refresh_token = ""
+    if not refresh_token:
+        # Fall back to the refresh token persisted as a GitHub Actions secret
+        # (synced by sync_refresh_token_secret) if the cache file was evicted.
+        refresh_token = (os.environ.get("UPSTOX_REFRESH_TOKEN", "") or "").strip()
+    if not refresh_token:
         return None
     try:
-        with open(UPSTOX_REFRESH_TOKEN_FILE, "r") as f:
-            refresh_token = f.read().strip()
-        if not refresh_token:
-            return None
         print("🔄 Attempting token refresh via saved refresh_token…")
         resp = requests.post(
             "https://api.upstox.com/v2/login/authorization/token",
@@ -5269,6 +5288,15 @@ def get_upstox_token():
     print("=" * 60)
     print()
 
+    # Shared-token synchronization guard: repository secrets are updated
+    # ONLY when the acquired token differs from the UPSTOX_TOKEN secret this
+    # run started with (i.e. it was newly generated/refreshed, or the secret
+    # was missing/stale). A reused valid token triggers no sync churn.
+    # Note: the workflow-level `concurrency` group (cancel-in-progress: false)
+    # serializes Final runs, so validity is always re-checked live inside
+    # get_upstox_token() after any queue wait, before any generation.
+    inconclusive_seen = False
+
     # STEP 1: Try hardcoded token first if enabled
     if USE_HARDCODED_TOKEN and HARDCODED_TOKEN:
         print("🔑 Step 1: Checking HARDCODED token...")
@@ -5276,6 +5304,12 @@ def get_upstox_token():
 
         validation = verify_token(HARDCODED_TOKEN, verbose=True)
 
+        if validation.get('state') == 'ip_restricted':
+            print("\u26a0\ufe0f  Aborting: IP whitelist restriction (UDAPI1154) \u2014 generating a new "
+                  "token cannot fix this. No new token was generated.")
+            return None
+        if validation.get('state') == 'inconclusive':
+            inconclusive_seen = True
         if validation['valid']:
             print("✅ HARDCODED token is VALID - using it!")
             print("=" * 60)
@@ -5300,6 +5334,12 @@ def get_upstox_token():
             if saved_token:
                 print("Checking saved access token (value hidden).")
                 validation = verify_token(saved_token, verbose=True)
+                if validation.get('state') == 'ip_restricted':
+                    print("\u26a0\ufe0f  Aborting: IP whitelist restriction (UDAPI1154) \u2014 generating a new "
+                          "token cannot fix this. No new token was generated.")
+                    return None
+                if validation.get('state') == 'inconclusive':
+                    inconclusive_seen = True
                 if validation['valid']:
                     print("✅ SAVED token is VALID - using it!")
                     print("=" * 60)
@@ -5320,11 +5360,26 @@ def get_upstox_token():
     refreshed = _refresh_upstox_token()
     if refreshed:
         validation = verify_token(refreshed, verbose=True)
+        if validation.get('state') == 'ip_restricted':
+            print("\u26a0\ufe0f  Aborting: IP whitelist restriction (UDAPI1154) on refreshed token. "
+                  "No additional token was generated.")
+            return None
+        if validation.get('state') == 'inconclusive':
+            inconclusive_seen = True
         if validation['valid']:
             print("✅ Refreshed token is VALID — bot will start now.")
             return refreshed
         else:
             print("❌ Refreshed token failed validation.")
+
+    # Never generate a fresh token when validity checks were inconclusive
+    # (network/API errors): OAuth would likely fail too, and a token produced
+    # without a confirmed-validity check must not be trusted or synced.
+    if inconclusive_seen:
+        print("\u26a0\ufe0f  Aborting token acquisition: validity checks were inconclusive "
+              "(network/API error). No new token was generated; re-run when the "
+              "connection/health of the Upstox API is restored.")
+        return None
 
     # STEP 4: Headless Selenium OAuth (fully automated — no manual URL pasting)
     print("\n" + "=" * 60)
@@ -5412,6 +5467,44 @@ def sync_token_to_repos(token: str) -> None:
                 print(f"⚠️ Token sync to {repo} error: {type(exc).__name__}: {str(exc)[:150]}")
     except Exception as exc:
         print(f"⚠️ Token sync error: {type(exc).__name__}: {str(exc)[:150]}")
+
+
+def token_needs_sync(token: str) -> bool:
+    """True only when `token` differs from the UPSTOX_TOKEN secret this run
+    started with. Reused secret tokens (the common case) return False, so
+    repository secrets are written only when a token was newly generated,
+    refreshed, or recovered from cache while the secret was missing/stale."""
+    return bool(token) and token.strip() != (HARDCODED_TOKEN or "").strip()
+
+
+def sync_refresh_token_secret() -> None:
+    """Persist the current refresh token as the UPSTOX_REFRESH_TOKEN Actions
+    secret in THIS repository only (Final is the sole token authority, so
+    sibling consumers never receive the refresh token). Survives Actions
+    cache eviction. Stdin-only (never argv), never raises, no-op when the
+    secret already holds the current refresh token."""
+    try:
+        import subprocess
+        refresh_token = ""
+        if os.path.exists(UPSTOX_REFRESH_TOKEN_FILE):
+            with open(UPSTOX_REFRESH_TOKEN_FILE, "r") as f:
+                refresh_token = f.read().strip()
+        current = (os.environ.get("UPSTOX_REFRESH_TOKEN", "") or "").strip()
+        if not refresh_token or refresh_token == current:
+            return
+        if not os.environ.get("GH_TOKEN"):
+            print("ℹ️  Refresh-token secret sync skipped (GH_TOKEN not set).")
+            return
+        r = subprocess.run(
+            ["gh", "secret", "set", "UPSTOX_REFRESH_TOKEN", "--repo", "frzkhn155-ai/Final"],
+            input=refresh_token, text=True, capture_output=True, timeout=45,
+        )
+        if r.returncode == 0:
+            print("✅ Refresh token persisted to Final's UPSTOX_REFRESH_TOKEN secret")
+        else:
+            print(f"⚠️ Refresh-token secret sync failed: {(r.stderr or r.stdout).strip()[:200]}")
+    except Exception as exc:
+        print(f"⚠️ Refresh-token secret sync error: {type(exc).__name__}: {str(exc)[:150]}")
 
 
 # ========== BOLLINGER BAND FAST TRADING FUNCTIONS ==========
@@ -13991,7 +14084,14 @@ def main():
     # Step 1: Get Upstox access token (smart fallback)
     token = get_upstox_token()
     if token:
-        sync_token_to_repos(token)   # share the fresh token with sibling repos right away
+        # Share ONLY on change: a reused valid secret token needs no sync.
+        # (Workflow concurrency serializes runs, and get_upstox_token has
+        # just re-validated live, so an expired token is replaced only once.)
+        if token_needs_sync(token):
+            sync_token_to_repos(token)   # share the new token with sibling repos right away
+        else:
+            print("ℹ️  Token unchanged from secret — skipping repository secret sync.")
+        sync_refresh_token_secret()      # no-op unless the refresh token rotated
 
     if not token:
         print("\n" + "="*60)
