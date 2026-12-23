@@ -2378,7 +2378,7 @@ class UpstoxLogin:
                                 return token
                             else:
                                 if token:
-                                    print(f"⚠️ Copied value is NOT a JWT token (length: {len(token)}): {token[:30] if len(token) > 30 else token}")
+                                    print(f"⚠️ Copied value is NOT a JWT token (length: {len(token)}); value hidden.")
                                 token_text = self._find_jwt_nearby(container)
                                 if token_text and len(token_text) > 100 and token_text.startswith('eyJ'):
                                     print(f"✅ Found JWT token in nearby text: {token_text[:20]}...")
@@ -5192,7 +5192,7 @@ def get_token_via_android_oauth() -> str:
                         print(f"⚠️ Could not save token: {e}")
                     print("\n" + "=" * 60)
                     print("💡 NEXT TIME: Copy this token into HARDCODED_TOKEN in the bot.")
-                    print(f"   Token preview: {access_token[:40]}...")
+                    print("   Token value hidden.")
                     print("=" * 60)
                     return access_token
                 else:
