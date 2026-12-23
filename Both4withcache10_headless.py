@@ -1791,13 +1791,13 @@ class UpstoxLogin:
                 timeout=20,
             )
             if resp.status_code != 200:
-                print(f"❌ Token exchange failed ({resp.status_code}): {resp.text[:200]}")
+                print(f"❌ Token exchange failed ({_safe_http_error(resp)})")
                 return None
             data          = resp.json()
             access_token  = data.get("access_token")
             refresh_token = data.get("refresh_token", "")
             if not access_token:
-                print(f"❌ No access_token in response: {resp.text[:200]}")
+                print(f"❌ No access_token in response ({_safe_http_error(resp)})")
                 return None
 
             # Save refresh token for future runs
@@ -2321,7 +2321,7 @@ class UpstoxLogin:
             time.sleep(5)
             token = self._copy_access_token_specific()
             if token and len(token) > 100 and token.startswith('eyJ'):
-                print(f"✅ Access Token found: {token[:20]}...{token[-10:]}")
+                print("✅ Access Token found")
                 return token
             strategies = [
                 self._copy_from_jwt_dom_elements,
@@ -2333,7 +2333,7 @@ class UpstoxLogin:
                     print(f"🔍 Trying fallback strategy {i+1}/{len(strategies)}...")
                     token = strategy()
                     if token and len(token) > 100 and token.startswith('eyJ'):
-                        print(f"✅ Access Token found using fallback {i+1}: {token[:20]}...{token[-10:]}")
+                        print(f"✅ Access Token found using fallback {i+1}")
                         return token
                 except Exception as e:
                     print(f"⚠️ Strategy {i+1} failed: {e}")
@@ -2374,14 +2374,14 @@ class UpstoxLogin:
                             time.sleep(1)
                             token = pyperclip.paste()
                             if token and len(token) > 100 and token.startswith('eyJ'):
-                                print(f"✅ JWT Access Token found: {token[:20]}...")
+                                print("✅ JWT Access Token found")
                                 return token
                             else:
                                 if token:
                                     print(f"⚠️ Copied value is NOT a JWT token (length: {len(token)}); value hidden.")
                                 token_text = self._find_jwt_nearby(container)
                                 if token_text and len(token_text) > 100 and token_text.startswith('eyJ'):
-                                    print(f"✅ Found JWT token in nearby text: {token_text[:20]}...")
+                                    print("✅ Found JWT token in nearby text")
                                     return token_text
                         except Exception as e:
                             print(f"⚠️ Copy button #{i+1} failed: {e}")
@@ -2399,7 +2399,7 @@ class UpstoxLogin:
                         token_match = re.search(r'(eyJ[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+)', text)
                         if token_match:
                             token = token_match.group(1)
-                            print(f"✅ Found JWT token in page text: {token[:20]}...")
+                            print("✅ Found JWT token in page text")
                             return token
                 except:
                     continue
@@ -2438,7 +2438,7 @@ class UpstoxLogin:
                         token_match = re.search(r'(eyJ[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+)', text)
                         if token_match:
                             token = token_match.group(1)
-                            print(f"✅ Found JWT token in DOM: {token[:20]}...")
+                            print("✅ Found JWT token in DOM")
                             return token
                 except:
                     continue
@@ -2447,7 +2447,7 @@ class UpstoxLogin:
             token_match = re.search(r'(eyJ[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+)', page_source)
             if token_match:
                 token = token_match.group(1)
-                print(f"✅ Found JWT token in page source: {token[:20]}...")
+                print("✅ Found JWT token in page source")
                 return token
             return None
         except Exception as e:
@@ -2461,7 +2461,7 @@ class UpstoxLogin:
                 try:
                     value = field.get_attribute('value')
                     if value and len(value) > 100 and value.startswith('eyJ'):
-                        print(f"✅ Found token in input field: {value[:20]}...")
+                        print("✅ Found token in input field")
                         return value
                 except:
                     continue
@@ -2480,7 +2480,7 @@ class UpstoxLogin:
                     token_match = re.search(r'(eyJ[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+)', container_text)
                     if token_match:
                         token = token_match.group(1)
-                        print(f"✅ Found token in API section: {token[:20]}...")
+                        print("✅ Found token in API section")
                         return token
                 except:
                     continue
@@ -2488,7 +2488,7 @@ class UpstoxLogin:
             token_match = re.search(r'(eyJ[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+?\.[a-zA-Z0-9\-_]+)', page_source)
             if token_match:
                 token = token_match.group(1)
-                print(f"✅ Found token in page source: {token[:20]}...")
+                print("✅ Found token in page source")
                 return token
             return None
         except Exception as e:
@@ -3064,6 +3064,34 @@ def banner():
     print(f" Max Orders/Day: {MAX_ORDERS_PER_DAY} | Size: {ORDER_QUANTITY} LOTS")
     print(f" Product: {ORDER_PRODUCT} | Stop-Loss (Premium): {STOPLOSS_PERCENTAGE}%")
     print("="*120 + "\n")
+
+def _safe_http_error(resp):
+    """Return a log-safe description of an HTTP error response.
+
+    SECURITY: never print the raw response body — an error body could echo
+    credential/token material. Only the status code and an allow-listed
+    message/error field are returned, with any JWT-like or long
+    credential-like substring redacted defensively.
+    """
+    status = getattr(resp, "status_code", "unknown")
+    msg = ""
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        cand = data.get("message") or data.get("error")
+        if not cand:
+            errs = data.get("errors")
+            if isinstance(errs, list) and errs and isinstance(errs[0], dict):
+                cand = errs[0].get("message") or errs[0].get("errorCode") or errs[0].get("error")
+        if cand:
+            msg = str(cand)
+    if msg:
+        msg = re.sub(r"eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+", "[REDACTED]", msg)
+        msg = re.sub(r"\S{40,}", "[REDACTED]", msg)
+        return f"status={status}, message={msg[:200]!r}"
+    return f"status={status}, body omitted"
 
 def verify_token(token, verbose=True):
     """Verify API token and return validation status.
@@ -5202,9 +5230,9 @@ def get_token_via_android_oauth() -> str:
                     print("=" * 60)
                     return access_token
                 else:
-                    print(f"❌ No access_token in response: {token_resp.text[:200]}")
+                    print(f"❌ No access_token in response ({_safe_http_error(token_resp)})")
             else:
-                print(f"❌ Token exchange failed ({token_resp.status_code}): {token_resp.text[:200]}")
+                print(f"❌ Token exchange failed ({_safe_http_error(token_resp)})")
                 if token_resp.status_code == 400:
                     print("   ⚠️  Auth code may have expired (they expire in ~5 minutes).")
                     print("   Run the bot again to get a fresh code.")
@@ -5266,7 +5294,7 @@ def _refresh_upstox_token() -> str:
                     f.write(access_token)
                 print("✅ Token refreshed successfully.")
                 return access_token
-        print(f"⚠️ Token refresh failed ({resp.status_code}): {resp.text[:100]}")
+        print(f"⚠️ Token refresh failed ({_safe_http_error(resp)})")
         return None
     except Exception as exc:
         print(f"⚠️ Token refresh error: {exc}")
