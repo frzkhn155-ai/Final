@@ -14,6 +14,14 @@ env:
 permissions:
   contents: write
 
+# Shared-token lock: serialize Final runs so overlapping manual dispatches
+# QUEUE instead of running concurrently. Token validity is re-checked live
+# inside the bot after any queue wait, before any new token is generated,
+# so an expired token is replaced only once. Never cancel a running session.
+concurrency:
+  group: upstox-trading-bot
+  cancel-in-progress: false
+
 jobs:
   run-bot:
     name: Run Trading Bot
@@ -164,6 +172,7 @@ jobs:
           UPSTOX_API_KEY:    ${{ secrets.UPSTOX_API_KEY }}
           UPSTOX_API_SECRET: ${{ secrets.UPSTOX_API_SECRET }}
           UPSTOX_TOKEN:      ${{ secrets.UPSTOX_TOKEN }}
+          UPSTOX_REFRESH_TOKEN: ${{ secrets.UPSTOX_REFRESH_TOKEN }}
           GROQ_API_KEY:      ${{ secrets.GROQ_API_KEY }}
           TYPESAFE_AI_API_KEY: ${{ secrets.TYPESAFE_AI_API_KEY }}
           GH_TOKEN:          ${{ secrets.GH_PAT }}
@@ -206,6 +215,8 @@ jobs:
         if: always() && steps.precheck.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          CURRENT_UPSTOX_TOKEN: ${{ secrets.UPSTOX_TOKEN }}
+          CURRENT_UPSTOX_REFRESH_TOKEN: ${{ secrets.UPSTOX_REFRESH_TOKEN }}
         run: |
           set +e
           if [ -z "$GH_TOKEN" ]; then
@@ -220,16 +231,36 @@ jobs:
             echo "⚠️  upstox_token.txt is empty — nothing to sync."
             exit 0
           fi
-          echo "🔄 Syncing UPSTOX_TOKEN to sibling repos..."
-          # Per-repo: one failure must not block the others.
-          # Dropped Final-ORB-Only (repo 404). Added both LuxAlgo bots.
-          for REPO in Final luxalgo-upstox-multi-tf luxalgo-upstox-nifty-bot luxalgo-multi; do
-            if gh secret set UPSTOX_TOKEN --body "$TOKEN_VALUE" --repo "frzkhn155-ai/$REPO"; then
-              echo "✅ Token synced to frzkhn155-ai/$REPO"
+          # Sync ONLY on change: the bot already syncs immediately when a new
+          # token is generated; this step is a fallback retry, and a no-op
+          # when the unchanged secret token was simply reused.
+          if [ "$TOKEN_VALUE" = "$CURRENT_UPSTOX_TOKEN" ]; then
+            echo "ℹ️  UPSTOX_TOKEN unchanged — skipping repository secret sync."
+          else
+            echo "🔄 Syncing UPSTOX_TOKEN to sibling repos..."
+            # Per-repo: one failure must not block the others. Secrets are fed
+            # via STDIN (never command-line arguments / process lists).
+            for REPO in Final luxalgo-upstox-multi-tf luxalgo-upstox-nifty-bot luxalgo-multi; do
+              if printf %s "$TOKEN_VALUE" | gh secret set UPSTOX_TOKEN --repo "frzkhn155-ai/$REPO"; then
+                echo "✅ Token synced to frzkhn155-ai/$REPO"
+              else
+                echo "⚠️ Token sync to frzkhn155-ai/$REPO failed"
+              fi
+            done
+          fi
+          # Persist refresh token to THIS repo only (sole token authority),
+          # so the refresh path survives Actions cache eviction.
+          REFRESH_VALUE=""
+          if [ -f upstox_refresh_token.txt ]; then
+            REFRESH_VALUE=$(cat upstox_refresh_token.txt | tr -d '[:space:]')
+          fi
+          if [ -n "$REFRESH_VALUE" ] && [ "$REFRESH_VALUE" != "$CURRENT_UPSTOX_REFRESH_TOKEN" ]; then
+            if printf %s "$REFRESH_VALUE" | gh secret set UPSTOX_REFRESH_TOKEN --repo "frzkhn155-ai/Final"; then
+              echo "✅ Refresh token persisted to frzkhn155-ai/Final UPSTOX_REFRESH_TOKEN secret"
             else
-              echo "⚠️ Token sync to frzkhn155-ai/$REPO failed"
+              echo "⚠️ Refresh token secret sync failed"
             fi
-          done
+          fi
 
       - name: Save Upstox token (post-run)
         if: always() && steps.precheck.outputs.should_run == 'true'
@@ -250,9 +281,15 @@ jobs:
           if-no-files-found: warn
           path: |
             *.csv
-            *.txt
-            crash_log.txt
             FII_DII_*.csv
+            crash_log.txt
+            orb_trading_log.txt
+            orb_15_trading_log.txt
+            r3_live_alerts.txt
+            exits_log.txt
+            console_output.log
+          # SECURITY: explicit allow-list only — never glob *.txt, which would
+          # sweep upstox_token.txt / upstox_refresh_token.txt into artifacts.
 
       - name: Run summary
         if: always()
